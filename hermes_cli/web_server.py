@@ -20027,6 +20027,19 @@ def start_server(
                     ) + _fix_hint
             except Exception:
                 pass
+            # 打包回归：basic 模块的 .py 进了 wheel 但同目录 plugin.yaml 没进包时，
+            # 发现器不会注册 provider。直接点明是打包问题，别再让人去配凭据。
+            try:
+                _basic_spec = importlib.util.find_spec("plugins.dashboard_auth.basic")
+                if _basic_spec and _basic_spec.origin:
+                    _basic_manifest = Path(_basic_spec.origin).parent / "plugin.yaml"
+                    if not _basic_manifest.is_file():
+                        _fix_hint = (
+                            "bundled dashboard-auth plugin manifest missing "
+                            f"(packaging issue): {_basic_manifest} — check package-data\n\n"
+                        ) + _fix_hint
+            except Exception:
+                pass
             if skip_reasons:
                 raise SystemExit(
                     f"Refusing to bind dashboard to {host} — the auth gate "

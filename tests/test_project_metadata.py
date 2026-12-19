@@ -1,7 +1,13 @@
 """Regression tests for packaging metadata in pyproject.toml."""
 
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath
+import subprocess
+import sys
 import tomllib
+import zipfile
+
+import pytest
 
 def _load_optional_dependencies():
     pyproject_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
@@ -15,6 +21,127 @@ def _load_package_data():
     with pyproject_path.open("rb") as handle:
         tool = tomllib.load(handle)["tool"]
     return tool["setuptools"]["package-data"]
+
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[1] / "plugins"
+_RUNTIME_PLUGIN_ASSETS = {
+    "plugins/platforms/photon/sidecar/index.mjs",
+    "plugins/platforms/photon/sidecar/package.json",
+    "plugins/hermes-achievements/dashboard/manifest.json",
+    "plugins/kanban/dashboard/manifest.json",
+    "plugins/kanban/systemd/hermes-kanban-dispatcher.service",
+}
+
+
+def _plugin_source_assets() -> set[str]:
+    """plugins/ 下随 wheel 分发的非 Python 文件（相对仓库根）。"""
+    return {
+        f"plugins/{path.relative_to(PLUGIN_ROOT).as_posix()}"
+        for path in PLUGIN_ROOT.rglob("*")
+        if path.is_file()
+        and path.suffix not in {".py", ".pyc"}
+        and "__pycache__" not in path.parts
+    }
+
+
+def _plugin_source_manifests() -> set[str]:
+    return {
+        f"plugins/{path.relative_to(PLUGIN_ROOT).as_posix()}"
+        for path in PLUGIN_ROOT.rglob("*")
+        if path.is_file() and path.name in {"plugin.yaml", "plugin.yml"}
+    }
+
+
+def _glob_plugin_assets(patterns: list[str]) -> set[str]:
+    """按 package-data pattern 从 plugins/ 根做与 setuptools 相同的递归 glob。"""
+    matched: set[str] = set()
+    for pattern in patterns:
+        for path in PLUGIN_ROOT.glob(pattern):
+            if path.is_file():
+                matched.add(f"plugins/{path.relative_to(PLUGIN_ROOT).as_posix()}")
+    return matched
+
+
+def test_plugin_manifests_match_package_data():
+    """Package-data must cover every bundled plugin manifest and asset.
+
+    回归：1.0.9 wheel 里 plugins/ 下没有任何 plugin.yaml（资源也没进 wheel），
+    pip 安装后 dashboard_auth 插件发现不到，非 loopback 绑定直接被拒。
+    用仓库实际文件集合做等式，不写 98 这种数字快照。
+    """
+    patterns = _load_package_data().get("*", [])
+    assert patterns, "[tool.setuptools.package-data] 必须为 bundled plugins 定义 '*' 模式"
+
+    covered = _glob_plugin_assets(patterns)
+    manifests = _plugin_source_manifests()
+    assert manifests, "plugins/ 下应当有 bundled 插件的 plugin.yaml"
+    covered_manifests = {
+        path for path in covered
+        if PurePosixPath(path).name in {"plugin.yaml", "plugin.yml"}
+    }
+    assert covered_manifests == manifests, (
+        "package-data '*' 模式没有精确覆盖所有 bundled 插件 manifest；"
+        f"缺失: {sorted(manifests - covered_manifests)}"
+    )
+
+    assets = _plugin_source_assets()
+    missing_assets = assets - covered
+    assert not missing_assets, (
+        "package-data '*' 模式遗漏了 bundled 插件资源；"
+        f"缺失: {sorted(missing_assets)}"
+    )
+    missing_runtime = _RUNTIME_PLUGIN_ASSETS - covered
+    assert not missing_runtime, f"运行时插件资源没有被 package-data 覆盖: {missing_runtime}"
+
+
+@pytest.mark.integration
+def test_wheel_ships_plugin_assets(tmp_path):
+    """真构建一个 wheel，断言 manifest 与运行时资源都实际进包。"""
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    env = os.environ.copy()
+    env["VIGIL_BUILD"] = "1"
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "build", "--wheel", "--no-isolation",
+            "--outdir", str(dist),
+        ],
+        cwd=PLUGIN_ROOT.parent,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, (
+        "wheel 构建失败（integration 不允许 skip）:\n"
+        + result.stdout[-4000:] + result.stderr[-4000:]
+    )
+    wheels = sorted(dist.glob("*.whl"))
+    assert len(wheels) == 1, f"期望恰好一个 wheel，实际: {wheels}"
+
+    with zipfile.ZipFile(wheels[0]) as archive:
+        names = set(archive.namelist())
+
+    repo_manifests = _plugin_source_manifests()
+    wheel_manifests = {
+        name for name in names
+        if name.startswith("plugins/")
+        and PurePosixPath(name).name in {"plugin.yaml", "plugin.yml"}
+    }
+    assert wheel_manifests == repo_manifests, (
+        "wheel 里的 plugin manifest 集合与仓库不一致；"
+        f"缺失: {sorted(repo_manifests - wheel_manifests)}，"
+        f"多出: {sorted(wheel_manifests - repo_manifests)}"
+    )
+    missing_assets = _plugin_source_assets() - names
+    assert not missing_assets, f"wheel 缺少插件资源: {sorted(missing_assets)}"
+    missing_runtime = _RUNTIME_PLUGIN_ASSETS - names
+    assert not missing_runtime, f"wheel 缺少运行时插件资源: {sorted(missing_runtime)}"
+
+    junk = sorted(
+        name for name in names
+        if "__pycache__/" in name or name.endswith(".pyc")
+    )
+    assert not junk, f"wheel 不应包含 __pycache__/.pyc: {junk[:20]}"
 
 
 def test_matrix_extra_not_in_all():

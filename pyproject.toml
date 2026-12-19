@@ -398,6 +398,21 @@ py-modules = [
 include = ["agent", "agent.*", "tools", "tools.*", "hermes_cli", "hermes_cli.*", "gateway", "gateway.*", "tui_gateway", "tui_gateway.*", "cron", "cron.*", "ops", "ops.*", "acp_adapter", "plugins", "plugins.*", "providers", "providers.*"]
 
 [tool.setuptools.package-data]
+# bundled plugins 的 manifest 与运行时资源必须随 wheel 分发。
+# 事故：1.0.9 wheel 里 plugins/ 下 0 个 plugin.yaml，pip 安装后
+# plugins.dashboard_auth.* 不会被发现 → dashboard 非 loopback 绑定报
+# "no auth providers are registered." 并拒绝启动（basic 等 provider 未注册）。
+# 用 "*" 覆盖所有插件包；不要用 "**/*" 一把梭，否则会把 __pycache__/*.pyc
+# 和构建垃圾一起卷进 wheel。*.mjs/.service/.json 是运行时资源（photon sidecar、
+# dashboard manifest/dist、kanban systemd unit），不只是文档。
+"*" = [
+  "plugin.yaml", "plugin.yml",
+  "**/*.yaml", "**/*.yml", "**/*.md",
+  "**/*.json", "**/*.mjs", "**/*.js", "**/*.css",
+  "**/*.png", "**/*.service",
+  "LICENSE", "NOTICE", "**/LICENSE", "**/NOTICE",
+  "**/.gitignore",
+]
 hermes_cli = [
   "observability/schemas/*.json",
   # ops-init 样例数据：topology.yaml + entities/ + runbooks/，随 wheel 分发，
