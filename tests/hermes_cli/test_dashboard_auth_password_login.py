@@ -373,6 +373,33 @@ class TestLoginPageRender:
         finally:
             clear_providers()
 
+    def test_login_page_uses_vigil_brand_and_local_assets(self):
+        clear_providers()
+        register_provider(StubAuthProvider())
+        try:
+            html = render_login_html()
+            assert "Nous Research" not in html
+            assert "Collapse" not in html
+            assert 'lang="zh-CN"' in html
+            assert "Vigil" in html
+            assert "fonts/Inter-400.woff2" in html
+            assert "assets/vigil-owl.png" in html
+        finally:
+            clear_providers()
+
+    def test_vigil_owl_asset_ships_in_web_public(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[2]
+        assert (root / "web" / "public" / "assets" / "vigil-owl.png").is_file()
+
+    def test_no_provider_page_drops_removed_insecure_hint(self):
+        clear_providers()
+        html = render_login_html()
+        assert "登录暂不可用" in html
+        assert "Vigil" in html
+        assert "--insecure" not in html
+
 
 
 # ---------------------------------------------------------------------------

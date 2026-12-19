@@ -10,6 +10,7 @@ import {
   History,
   Grid3x3,
   LayoutDashboard,
+  LogOut,
   MessageSquare,
   Moon,
   Network,
@@ -112,11 +113,12 @@ export default function App() {
   const { dark, toggle } = useConsoleTheme();
 
   // Header data: env label (first cluster) + API health + uptime
-  const [headerMeta, setHeaderMeta] = useState<{ env: string; apiOk: boolean; uptime: string; version: string }>({
+  const [headerMeta, setHeaderMeta] = useState<{ env: string; apiOk: boolean; uptime: string; version: string; authRequired: boolean }>({
     env: "",
     apiOk: true,
     uptime: "-",
     version: "",
+    authRequired: false,
   });
   useEffect(() => {
     let alive = true;
@@ -129,6 +131,7 @@ export default function App() {
           apiOk: h?.ok !== false,
           uptime: formatUptime(h?.uptime_seconds),
           version: h?.version ?? "",
+          authRequired: h?.auth_required === true,
           env:
             topoResp && topoResp.ok && topoResp.data && topoResp.data.clusters.length > 0
               ? topoResp.data.clusters[0].name
@@ -177,7 +180,10 @@ export default function App() {
   return (
     <div className="flex h-dvh min-h-0 flex-col overflow-hidden">
       {/* Top header (h-14, Doubao layout) */}
-      <header className="app-header flex h-14 shrink-0 items-center gap-3 border-b border-[var(--vigil-border)] px-4">
+      {/* 顶栏的 backdrop-filter 会建立 stacking context；不显式抬高层级时，
+          下拉菜单（设置/审批铃）会被后面渲染的页面卡片（.page-header > * 的 z-index）
+          盖住。z-40 低于抽屉/模态（z-50 及以上），只压过普通页面内容。 */}
+      <header className="app-header relative z-40 flex h-14 shrink-0 items-center gap-3 border-b border-[var(--vigil-border)] px-4">
         <div className="flex w-[220px] shrink-0 items-center gap-2">
           <button type="button" onClick={() => navigate("/overview")} className="flex items-center gap-2.5" aria-label="Vigil">
             <span className="flex size-8 items-center justify-center rounded-[10px] bg-[var(--vigil-accent-bg)] ring-1 ring-[var(--vigil-border)]">
@@ -250,7 +256,7 @@ export default function App() {
           <ApprovalBell />
 
           {/* Settings menu (theme + version, no upstream-pages entry) */}
-          <SettingsMenu dark={dark} onToggleTheme={toggle} />
+          <SettingsMenu dark={dark} onToggleTheme={toggle} authRequired={headerMeta.authRequired} />
         </div>
       </header>
 
@@ -444,7 +450,7 @@ function ApprovalBell() {
   );
 }
 
-function SettingsMenu({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => void }) {
+function SettingsMenu({ dark, onToggleTheme, authRequired }: { dark: boolean; onToggleTheme: () => void; authRequired: boolean }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -491,6 +497,20 @@ function SettingsMenu({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: (
             }}
           />
           <MenuRow label={t("common.versionLabel", { version })} onClick={() => setOpen(false)} />
+          {authRequired && (
+            <>
+              <div className="my-1 border-t border-[var(--vigil-border)]" />
+              <form method="post" action={`${typeof window !== "undefined" ? window.__VIGIL_BASE_PATH__ ?? "" : ""}/auth/logout`}>
+                <button
+                  type="submit"
+                  className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-sm text-[var(--vigil-error)] hover:bg-[var(--vigil-muted-bg)]"
+                >
+                  <LogOut className="size-3.5" />
+                  {t("common.logout")}
+                </button>
+              </form>
+            </>
+          )}
         </div>
       )}
     </div>

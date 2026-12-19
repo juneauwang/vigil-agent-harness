@@ -1,18 +1,16 @@
 """Server-rendered /login page.
 
-No React, no JavaScript dependency. Listed providers come from the
-registry; clicking a provider sends a GET to
-``/auth/login?provider=<name>``.
+No React dependency. OAuth-only pages are script-free; when a provider
+supports username/password login, one small inline script POSTs JSON to
+``/auth/password-login``. Listed providers come from the registry;
+clicking an OAuth provider sends a GET to ``/auth/login?provider=<name>``.
 
-Visual styling mirrors the Nous Research design system (the
-``@nous-research/ui`` package the React dashboard uses): the same
-``Collapse`` / ``Rules Compressed`` typeface, amber-on-dark colour
-tokens (``#170d02`` / ``#ffac02`` / ``#fff``), uppercase + wide-tracking
-brand chrome, and the inset-bevel button shadow. Fonts are served
-out of the SPA's ``/fonts/`` directory which the dashboard-auth gate
-already allowlists pre-auth (see ``_GATE_PUBLIC_PREFIXES`` in
-``middleware.py``), so the page renders without needing the React
-bundle loaded.
+Visual styling follows the Vigil operations console (``web/src/index.css``):
+the ink/indigo/cyan palette, Inter + JetBrains Mono typography, rounded
+cards and soft elevation. Fonts are served from ``/fonts/`` and the owl
+mark from ``/assets/vigil-owl.png``; both paths are covered by the auth
+gate's public-asset prefixes, so the page needs neither the React bundle
+nor the injected session token.
 
 Test-stable class names: the existing test suite extracts the
 ``class="provider-btn"`` anchor href to walk the OAuth flow. That
@@ -22,6 +20,7 @@ class name MUST NOT change without updating
 from __future__ import annotations
 
 import html
+from string import Template
 
 from hermes_cli.dashboard_auth import list_session_providers
 
@@ -30,371 +29,478 @@ from hermes_cli.dashboard_auth import list_session_providers
 # not depend on the SPA build being present or on the injected session
 # token.
 #
-# Single curly braces are placeholders for ``str.format``; CSS curlies
-# are doubled (``{{`` / ``}}``).
-_LOGIN_HTML_TEMPLATE = """\
+# The large self-contained stylesheet keeps its CSS braces literal:
+# ``string.Template`` only substitutes ``$name`` placeholders.
+_LOGIN_HTML_TEMPLATE = Template("""\
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in — Vigil Agent</title>
+<meta name="robots" content="noindex, nofollow">
+<title>登录 · Vigil</title>
+<link rel="icon" type="image/png" href="assets/vigil-owl.png">
 <style>
-  /* Brand fonts shipped by @nous-research/ui — same files the SPA loads. */
-  @font-face {{
-    font-family: 'Collapse';
+  @font-face {
+    font-family: 'Inter';
     font-style: normal;
     font-weight: 400;
     font-display: swap;
-    src: url('/fonts/Collapse-Regular.woff2') format('woff2');
-  }}
-  @font-face {{
-    font-family: 'Collapse';
+    src: url('fonts/Inter-400.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'Inter';
     font-style: normal;
-    font-weight: 700;
+    font-weight: 500;
     font-display: swap;
-    src: url('/fonts/Collapse-Bold.woff2') format('woff2');
-  }}
-  @font-face {{
-    font-family: 'Rules Compressed';
-    font-style: normal;
-    font-weight: 400;
-    font-display: swap;
-    src: url('/fonts/RulesCompressed-Regular.woff2') format('woff2');
-  }}
-  @font-face {{
-    font-family: 'Rules Compressed';
+    src: url('fonts/Inter-500.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'Inter';
     font-style: normal;
     font-weight: 600;
     font-display: swap;
-    src: url('/fonts/RulesCompressed-Medium.woff2') format('woff2');
-  }}
+    src: url('fonts/Inter-600.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'Inter';
+    font-style: normal;
+    font-weight: 700;
+    font-display: swap;
+    src: url('fonts/Inter-700.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'JetBrains Mono';
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url('fonts/JetBrainsMono-400.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'JetBrains Mono';
+    font-style: normal;
+    font-weight: 500;
+    font-display: swap;
+    src: url('fonts/JetBrainsMono-500.woff2') format('woff2');
+  }
 
-  :root {{
-    --background-base: #170d02;
-    --background: #170d02;
-    --midground: #ffac02;
-    --foreground: #ffffff;
-    --hairline: color-mix(in srgb, #ffac02 18%, transparent);
-    --hairline-strong: color-mix(in srgb, #ffac02 35%, transparent);
-  }}
+  :root {
+    color-scheme: light;
+    --bg: #f4f6fb;
+    --card: #ffffff;
+    --card-soft: #fbfcff;
+    --text: #101828;
+    --text-2: #344054;
+    --muted: #667085;
+    --muted-2: #98a2b3;
+    --border: #e4e9f2;
+    --border-strong: #d5dce9;
+    --primary: #4f46e5;
+    --primary-strong: #4338ca;
+    --error: #f04438;
+    --shadow: 0 32px 80px -32px rgba(16, 24, 40, 0.38), 0 2px 8px rgba(16, 24, 40, 0.04);
+  }
 
-  *, *::before, *::after {{ box-sizing: border-box; }}
+  *, *::before, *::after { box-sizing: border-box; }
 
-  html, body {{
+  html, body { height: 100%; }
+
+  body {
     margin: 0;
-    padding: 0;
-    min-height: 100%;
-    background: var(--background-base);
-    color: var(--foreground);
-    font-family: 'Collapse', system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    font-size: 16px;
-    line-height: 1.5;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-  }}
-
-  /* Subtle dot-grid backdrop — DS idiom (see `.dither` in globals.css). */
-  body {{
-    background-image:
-      radial-gradient(
-        ellipse at top,
-        color-mix(in srgb, var(--midground) 6%, transparent) 0%,
-        transparent 55%
-      ),
-      repeating-conic-gradient(
-        color-mix(in srgb, var(--midground) 4%, transparent) 0% 25%,
-        transparent 0% 50%
-      );
-    background-size: auto, 3px 3px;
-    background-attachment: fixed;
-  }}
-
-  /* Layout: vertically center on tall screens, top-anchor on short. */
-  body {{
+    min-height: 100vh;
+    min-height: 100dvh;
     display: grid;
     place-items: center;
-    padding: clamp(1.5rem, 6vh, 6rem) 1.25rem;
-  }}
+    padding: clamp(16px, 4vw, 48px);
+    color: var(--text);
+    font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans SC', sans-serif;
+    font-size: 16px;
+    line-height: 1.5;
+    background:
+      radial-gradient(900px 480px at 8% 0%, rgba(79, 70, 229, 0.10), transparent 65%),
+      radial-gradient(760px 480px at 96% 100%, rgba(6, 182, 212, 0.10), transparent 62%),
+      var(--bg);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
 
-  main {{
-    width: 100%;
-    max-width: 26rem;
-    position: relative;
-    animation: slide-up 0.6s ease-out both;
-  }}
+  .login-card {
+    width: min(100%, 430px);
+    padding: clamp(26px, 5vw, 38px);
+    border: 1px solid var(--border);
+    border-radius: 24px;
+    background: var(--card);
+    box-shadow: var(--shadow);
+    animation: rise 0.55s ease-out both;
+  }
 
-  @keyframes slide-up {{
-    from {{ opacity: 0; transform: translateY(6px); }}
-    to   {{ opacity: 1; transform: translateY(0); }}
-  }}
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
 
-  @media (prefers-reduced-motion: reduce) {{
-    main {{ animation: none; }}
-  }}
-
-  /* Brand wordmark above the card — same uppercase + wide-tracking
-     idiom DS Buttons use. */
-  .brand {{
-    text-align: center;
-    margin-bottom: 1.75rem;
-    font-family: 'Rules Compressed', 'Collapse', sans-serif;
-    font-weight: 600;
-    font-size: 1.05rem;
-    letter-spacing: 0.32em;
-    text-transform: uppercase;
-    color: var(--midground);
-  }}
-  .brand .dot {{
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    background: var(--midground);
-    margin: 0 0.55em 0.18em;
-    vertical-align: middle;
-    border-radius: 1px;
-  }}
-
-  .card {{
-    position: relative;
-    padding: 2.25rem 2rem 2rem;
-    background: color-mix(in srgb, #ffffff 2%, var(--background-base));
-    border: 1px solid var(--hairline);
-    /* Hairline highlight + bevel shadow — matches DS Button SHADOW_DEFAULT
-       (`inset -1px -1px 0 #00000080, inset 1px 1px 0 #ffffff80`) at panel scale. */
-    box-shadow:
-      inset 1px 1px 0 0 color-mix(in srgb, #ffffff 5%, transparent),
-      inset -1px -1px 0 0 rgba(0, 0, 0, 0.4),
-      0 24px 60px -20px rgba(0, 0, 0, 0.6);
-  }}
-
-  h1 {{
-    margin: 0 0 0.4rem;
-    font-family: 'Rules Compressed', 'Collapse', sans-serif;
-    font-weight: 600;
-    font-size: 1.85rem;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: var(--foreground);
-  }}
-
-  .subtitle {{
-    margin: 0 0 1.75rem;
-    color: color-mix(in srgb, var(--foreground) 65%, transparent);
-    font-size: 0.95rem;
-  }}
-
-  .provider-list {{
-    display: grid;
-    gap: 0.75rem;
-  }}
-
-  /* Provider button — mirrors DS Button (default variant):
-     amber surface, dark text, uppercase + wide tracking, inset bevel. */
-  .provider-btn {{
+  .brand-lockup {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 30px;
+  }
+  .brand-mark {
+    width: 46px;
+    height: 46px;
+    flex: none;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: #fff;
+    box-shadow: 0 12px 28px -18px rgba(16, 24, 40, 0.45);
+  }
+  .brand-mark img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .brand-name {
     display: block;
-    width: 100%;
-    box-sizing: border-box;
-    padding: 0.95rem 1rem;
-    text-align: center;
-    background: var(--midground);
-    color: var(--background-base);
-    font-family: 'Collapse', sans-serif;
+    color: var(--text);
+    font-size: 1.4rem;
     font-weight: 700;
-    font-size: 0.78rem;
-    letter-spacing: 0.2em;
+    line-height: 1;
+    letter-spacing: -0.04em;
+  }
+  .brand-kicker {
+    display: block;
+    margin-top: 5px;
+    color: var(--muted-2);
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: 9px;
+    font-weight: 500;
+    letter-spacing: 0.16em;
     text-transform: uppercase;
+  }
+
+  .login-card h1 {
+    margin: 0 0 24px;
+    color: var(--text);
+    font-size: clamp(1.7rem, 4vw, 2rem);
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.045em;
+  }
+
+  .provider-list { display: grid; gap: 12px; }
+
+  .provider-btn {
+    display: flex;
+    width: 100%;
+    min-height: 46px;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 0 16px;
+    border: 1px solid transparent;
+    border-radius: 12px;
+    background: linear-gradient(135deg, #4f46e5 0%, #4338ca 100%);
+    color: #fff;
+    font-family: 'Inter', system-ui, sans-serif;
+    font-size: 0.84rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    text-align: center;
     text-decoration: none;
-    border: 0;
-    border-radius: 0;  /* DS Button is squared — no rounded corners. */
     cursor: pointer;
     box-shadow:
-      inset 1px 1px 0 0 rgba(255, 255, 255, 0.5),
-      inset -1px -1px 0 0 rgba(0, 0, 0, 0.5);
-    transition: filter 0.12s ease-out;
-  }}
-  .provider-btn:hover {{
-    filter: brightness(1.08);
-  }}
-  .provider-btn:active {{
-    /* DS Button uses `active:invert` on the default surface. */
-    filter: invert(1);
-  }}
-  .provider-btn:focus-visible {{
-    outline: 2px solid var(--midground);
-    outline-offset: 3px;
-  }}
-
-  /* Password provider form — same visual language as the OAuth buttons:
-     squared inputs, hairline borders, amber focus ring. */
-  .provider-form {{
-    display: grid;
-    gap: 0.75rem;
-    text-align: left;
-  }}
-  .form-title {{
-    font-family: 'Rules Compressed', 'Collapse', sans-serif;
-    font-weight: 600;
-    font-size: 0.72rem;
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
-    color: color-mix(in srgb, var(--foreground) 70%, transparent);
-  }}
-  .field {{
-    display: grid;
-    gap: 0.3rem;
-  }}
-  .field-label {{
-    font-size: 0.72rem;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    color: color-mix(in srgb, var(--foreground) 55%, transparent);
-  }}
-  .field-input {{
-    width: 100%;
-    box-sizing: border-box;
-    padding: 0.7rem 0.8rem;
-    background: color-mix(in srgb, #000000 25%, var(--background-base));
-    color: var(--foreground);
-    border: 1px solid var(--hairline-strong);
-    border-radius: 0;
-    font-family: 'Collapse', sans-serif;
-    font-size: 0.95rem;
-  }}
-  .field-input:focus-visible {{
+      0 10px 24px -12px rgba(79, 70, 229, 0.62),
+      inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+  }
+  .provider-btn:hover {
+    filter: brightness(1.05);
+    box-shadow:
+      0 14px 28px -14px rgba(79, 70, 229, 0.72),
+      inset 0 1px 0 rgba(255, 255, 255, 0.2);
+    transform: translateY(-1px);
+  }
+  .provider-btn:active { filter: brightness(0.97); transform: translateY(0); }
+  .provider-btn:focus-visible {
     outline: none;
-    border-color: var(--midground);
-    box-shadow: 0 0 0 1px var(--midground);
-  }}
-  .form-error {{
-    color: #ff6b6b;
-    font-size: 0.82rem;
-    letter-spacing: 0.02em;
-  }}
-  .provider-form .provider-btn {{
-    margin-top: 0.25rem;
-  }}
+    box-shadow:
+      0 0 0 4px rgba(79, 70, 229, 0.20),
+      0 10px 24px -12px rgba(79, 70, 229, 0.62);
+  }
+  .provider-btn:disabled { cursor: progress; opacity: 0.64; transform: none; }
+  a.provider-btn::after {
+    content: "→";
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: 0.9em;
+    opacity: 0.72;
+  }
 
-  footer {{
-    margin-top: 1.75rem;
-    text-align: center;
-    color: color-mix(in srgb, var(--foreground) 45%, transparent);
-    font-size: 0.75rem;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    line-height: 1.7;
-  }}
-  footer .sep {{
-    display: inline-block;
-    width: 1.5rem;
-    height: 1px;
-    background: var(--hairline-strong);
-    vertical-align: middle;
-    margin: 0 0.6em 0.2em;
-  }}
+  .provider-form {
+    display: grid;
+    gap: 14px;
+    padding: 18px;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    background: linear-gradient(180deg, var(--card-soft) 0%, #fff 100%);
+    text-align: left;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  }
+  .form-title {
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+  }
+  .field { display: grid; gap: 6px; }
+  .field-label { color: var(--text-2); font-size: 12px; font-weight: 600; }
+  .field-input {
+    display: block;
+    width: 100%;
+    height: 44px;
+    padding: 0 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    background: #fff;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .field-input::placeholder { color: var(--muted-2); }
+  .field-input:hover { border-color: color-mix(in srgb, var(--primary) 30%, var(--border-strong)); }
+  .field-input:focus-visible {
+    outline: none;
+    border-color: var(--primary);
+    box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.12);
+  }
+  .form-error { color: var(--error); font-size: 12px; line-height: 1.5; }
+  .provider-form .provider-btn { margin-top: 2px; }
 
-  /* Selection — DS uses midground bg + background text. */
-  ::selection {{
-    background: var(--midground);
-    color: var(--background-base);
-  }}
+  ::selection { background: var(--primary); color: #fff; }
+
+  @media (max-width: 560px) {
+    body { padding: 12px; }
+    .login-card { border-radius: 20px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .login-card { animation: none; }
+    .provider-btn { transition: none; }
+  }
 </style>
 </head>
 <body>
-<main>
-  <div class="brand">Nous<span class="dot"></span>Research</div>
-  <div class="card">
-    <h1>Sign in</h1>
-    <p class="subtitle">Choose a sign-in method to continue to the Vigil Agent dashboard.</p>
-    <div class="provider-list">
-{provider_buttons}
-    </div>
+<main class="login-card">
+  <div class="brand-lockup">
+    <span class="brand-mark"><img src="assets/vigil-owl.png" alt=""></span>
+    <span>
+      <span class="brand-name">Vigil</span>
+      <span class="brand-kicker">Operations console</span>
+    </span>
   </div>
-  <footer>
-    <span class="sep"></span>Public bind &middot; Auth required<span class="sep"></span>
-  </footer>
+  <h1 id="login-title">登录</h1>
+  <div class="provider-list">
+$provider_buttons
+  </div>
 </main>
-{password_script}
+$password_script
 </body>
 </html>
-"""
+""")
 
 _EMPTY_HTML = """\
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign-in unavailable — Vigil Agent</title>
+<meta name="robots" content="noindex, nofollow">
+<title>登录暂不可用 · Vigil</title>
+<link rel="icon" type="image/png" href="assets/vigil-owl.png">
 <style>
   @font-face {
-    font-family: 'Collapse';
+    font-family: 'Inter';
     font-style: normal;
     font-weight: 400;
     font-display: swap;
-    src: url('/fonts/Collapse-Regular.woff2') format('woff2');
+    src: url('fonts/Inter-400.woff2') format('woff2');
   }
   @font-face {
-    font-family: 'Rules Compressed';
+    font-family: 'Inter';
     font-style: normal;
     font-weight: 600;
     font-display: swap;
-    src: url('/fonts/RulesCompressed-Medium.woff2') format('woff2');
+    src: url('fonts/Inter-600.woff2') format('woff2');
   }
+  @font-face {
+    font-family: 'JetBrains Mono';
+    font-style: normal;
+    font-weight: 500;
+    font-display: swap;
+    src: url('fonts/JetBrainsMono-500.woff2') format('woff2');
+  }
+
   :root {
-    --background-base: #170d02;
-    --midground: #ffac02;
-    --foreground: #ffffff;
-    --hairline: color-mix(in srgb, #ffac02 18%, transparent);
+    color-scheme: light;
+    --bg: #f4f6fb;
+    --card: #ffffff;
+    --text: #101828;
+    --text-2: #344054;
+    --muted: #667085;
+    --muted-2: #98a2b3;
+    --border: #e4e9f2;
+    --primary: #4f46e5;
+    --primary-strong: #4338ca;
+    --primary-soft: #eef2ff;
+    --error: #b42318;
+    --shadow: 0 32px 80px -32px rgba(16, 24, 40, 0.38), 0 2px 8px rgba(16, 24, 40, 0.04);
   }
+
   *, *::before, *::after { box-sizing: border-box; }
-  html, body {
-    margin: 0; padding: 0; min-height: 100%;
-    background: var(--background-base);
-    color: var(--foreground);
-    font-family: 'Collapse', system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    font-size: 16px; line-height: 1.5;
-    -webkit-font-smoothing: antialiased;
-  }
+
+  html, body { height: 100%; }
+
   body {
-    display: grid; place-items: center;
-    padding: clamp(1.5rem, 6vh, 6rem) 1.25rem;
+    margin: 0;
+    min-height: 100vh;
+    min-height: 100dvh;
+    display: grid;
+    place-items: center;
+    padding: clamp(16px, 4vw, 48px);
+    color: var(--text);
+    font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans SC', sans-serif;
+    font-size: 16px;
+    line-height: 1.5;
+    background:
+      radial-gradient(900px 480px at 8% 0%, rgba(79, 70, 229, 0.10), transparent 65%),
+      radial-gradient(760px 480px at 96% 100%, rgba(6, 182, 212, 0.10), transparent 62%),
+      var(--bg);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
-  main {
-    width: 100%; max-width: 32rem;
-    padding: 2.25rem 2rem;
-    background: color-mix(in srgb, #ffffff 2%, var(--background-base));
-    border: 1px solid var(--hairline);
-    box-shadow:
-      inset 1px 1px 0 0 color-mix(in srgb, #ffffff 5%, transparent),
-      inset -1px -1px 0 0 rgba(0, 0, 0, 0.4),
-      0 24px 60px -20px rgba(0, 0, 0, 0.6);
+
+  .empty-shell { width: min(100%, 540px); animation: rise 0.55s ease-out both; }
+
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .empty-brand {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    margin-bottom: 22px;
+  }
+  .brand-mark {
+    width: 44px;
+    height: 44px;
+    flex: none;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    background: #fff;
+    box-shadow: 0 12px 28px -16px rgba(16, 24, 40, 0.4);
+  }
+  .brand-mark img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .brand-name {
+    display: block;
+    color: var(--text);
+    font-size: 1.35rem;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: -0.04em;
+  }
+  .brand-kicker {
+    display: block;
+    margin-top: 5px;
+    color: var(--muted-2);
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: 9px;
+    font-weight: 500;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+  }
+
+  .empty-card {
+    padding: clamp(26px, 5vw, 36px);
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    background: var(--card);
+    box-shadow: var(--shadow);
+  }
+  .empty-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--error);
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: 9.5px;
+    font-weight: 500;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+  }
+  .empty-eyebrow::before {
+    content: "";
+    width: 18px;
+    height: 1px;
+    background: currentColor;
+    opacity: 0.5;
   }
   h1 {
-    margin: 0 0 1rem;
-    font-family: 'Rules Compressed', 'Collapse', sans-serif;
-    font-weight: 600; font-size: 1.5rem;
-    letter-spacing: 0.05em; text-transform: uppercase;
-    color: var(--midground);
+    margin: 14px 0 0;
+    color: var(--text);
+    font-size: clamp(1.6rem, 4vw, 2rem);
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.045em;
   }
-  p { margin: 0 0 1rem; }
+  .empty-desc {
+    margin: 12px 0 0;
+    color: var(--muted);
+    font-size: 0.88rem;
+    line-height: 1.75;
+  }
+  .empty-hint {
+    margin-top: 22px;
+    padding: 14px 16px;
+    border: 1px solid color-mix(in srgb, var(--primary) 16%, var(--border));
+    border-radius: 14px;
+    background: var(--primary-soft);
+    color: var(--text-2);
+    font-size: 0.8rem;
+    line-height: 1.75;
+  }
   code {
-    background: var(--midground);
-    color: var(--background-base);
-    padding: 0.1em 0.35em;
-    font-family: 'Courier New', monospace;
+    padding: 2px 6px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: #fff;
+    color: var(--primary-strong);
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
     font-size: 0.9em;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .empty-shell { animation: none; }
   }
 </style>
 </head>
 <body>
-<main>
-<h1>Sign-in unavailable</h1>
-<p>This dashboard is bound to a non-loopback host but no authentication
-providers are installed.</p>
-<p>Install <code>plugins/dashboard-auth-nous</code> (default) or another
-auth provider, or restart with <code>--insecure</code> to bypass the
-auth gate (not recommended on untrusted networks).</p>
+<main class="empty-shell">
+  <div class="empty-brand">
+    <span class="brand-mark"><img src="assets/vigil-owl.png" alt=""></span>
+    <span>
+      <span class="brand-name">Vigil</span>
+      <span class="brand-kicker">Operations console</span>
+    </span>
+  </div>
+  <section class="empty-card" aria-labelledby="empty-title">
+    <div class="empty-eyebrow">Auth unavailable</div>
+    <h1 id="empty-title">登录暂不可用</h1>
+    <p class="empty-desc">当前没有已注册的身份来源，控制台拒绝在公共网络上提供无认证访问。</p>
+    <div class="empty-hint">
+      请启用一个 dashboard auth 插件（例如 <code>basic</code>），或仅绑定到 <code>127.0.0.1</code> 并通过 SSH / Tailscale 访问。
+    </div>
+  </section>
 </main>
 </body>
 </html>
@@ -437,13 +543,13 @@ _PASSWORD_FORM_SCRIPT = """\
           });
         }
         var msg = resp.status === 429
-          ? 'Too many attempts. Please wait and try again.'
-          : (resp.status === 401 ? 'Invalid username or password.'
-                                 : 'Sign-in failed. Please try again.');
+          ? '尝试次数过多，请稍后再试。'
+          : (resp.status === 401 ? '用户名或密码错误。'
+                                 : '登录失败，请重试。');
         if (err) { err.textContent = msg; err.hidden = false; }
         if (btn) { btn.disabled = false; }
       }).catch(function () {
-        if (err) { err.textContent = 'Network error. Please try again.'; err.hidden = false; }
+        if (err) { err.textContent = '网络错误，请重试。'; err.hidden = false; }
         if (btn) { btn.disabled = false; }
       });
     });
@@ -489,10 +595,10 @@ def render_login_html(*, next_path: str = "") -> str:
             buttons.append(
                 f'      <a class="provider-btn" '
                 f'href="/auth/login?provider={html.escape(p.name, quote=True)}{next_qs}">'
-                f'Sign in with {html.escape(p.display_name)}</a>'
+                f'使用 {html.escape(p.display_name)} 登录</a>'
             )
     script = _PASSWORD_FORM_SCRIPT if needs_password_script else ""
-    return _LOGIN_HTML_TEMPLATE.format(
+    return _LOGIN_HTML_TEMPLATE.substitute(
         provider_buttons="\n".join(buttons),
         password_script=script,
     )
@@ -515,20 +621,20 @@ def _render_password_form(provider, next_path: str) -> str:
     return (
         f'      <form class="provider-form" data-provider="{pname}" '
         f'autocomplete="on">\n'
-        f'        <div class="form-title">Sign in with {plabel}</div>\n'
+        f'        <div class="form-title">{plabel}</div>\n'
         f'        <input type="hidden" name="next" value="{safe_next}">\n'
         f'        <label class="field">\n'
-        f'          <span class="field-label">Username</span>\n'
+        f'          <span class="field-label">用户名</span>\n'
         f'          <input class="field-input" type="text" name="username" '
-        f'autocomplete="username" autocapitalize="none" '
+        f'placeholder="输入用户名" autocomplete="username" autocapitalize="none" '
         f'autocorrect="off" spellcheck="false" required>\n'
         f'        </label>\n'
         f'        <label class="field">\n'
-        f'          <span class="field-label">Password</span>\n'
+        f'          <span class="field-label">密码</span>\n'
         f'          <input class="field-input" type="password" name="password" '
-        f'autocomplete="current-password" required>\n'
+        f'placeholder="输入密码" autocomplete="current-password" required>\n'
         f'        </label>\n'
         f'        <div class="form-error" role="alert" hidden></div>\n'
-        f'        <button class="provider-btn" type="submit">Sign in</button>\n'
+        f'        <button class="provider-btn" type="submit">登录</button>\n'
         f'      </form>'
     )

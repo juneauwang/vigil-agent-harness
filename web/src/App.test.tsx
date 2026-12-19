@@ -103,4 +103,54 @@ describe("App 侧栏（task28 P0.2）", () => {
       container.remove();
     }
   });
+
+  it("顶栏建立独立 stacking context，下拉菜单不会被页面卡片压住", async () => {
+    const { container, root } = await mountAt("/overview");
+    try {
+      const header = container.querySelector("header.app-header");
+      expect(header).toBeTruthy();
+      expect(header!.className).toContain("relative");
+      expect(header!.className).toContain("z-40");
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("auth gate 开启时设置菜单提供退出登录（POST /auth/logout）", async () => {
+    vi.mocked(api.getHealth).mockResolvedValue({
+      ok: true,
+      version: "1.0.3",
+      auth_required: true,
+      uptime_seconds: 10,
+    } as never);
+    const { container, root } = await mountAt("/overview");
+    try {
+      const settings = container.querySelector<HTMLButtonElement>('button[aria-label="设置菜单"]')!;
+      await act(async () => {
+        settings.click();
+      });
+      const form = container.querySelector<HTMLFormElement>('form[action$="/auth/logout"]');
+      expect(form).toBeTruthy();
+      expect(form!.getAttribute("method")).toBe("post");
+      expect(form!.textContent).toContain("退出登录");
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("auth gate 关闭时不显示退出登录（loopback 无登录会话）", async () => {
+    const { container, root } = await mountAt("/overview");
+    try {
+      const settings = container.querySelector<HTMLButtonElement>('button[aria-label="设置菜单"]')!;
+      await act(async () => {
+        settings.click();
+      });
+      expect(container.querySelector('form[action$="/auth/logout"]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
 });

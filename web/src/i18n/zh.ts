@@ -46,6 +46,7 @@ const zh = {
     settingsTitle: "设置（主题 / 版本）",
     settings: "设置",
     versionLabel: "版本 {{version}}",
+    logout: "退出登录",
     sidebarExpand: "展开侧边栏",
     sidebarCollapse: "折叠侧边栏",
     bellAria: "待审批通知",

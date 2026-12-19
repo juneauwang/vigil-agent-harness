@@ -45,6 +45,7 @@ const en = {
     settingsTitle: "Settings (theme / version)",
     settings: "Settings",
     versionLabel: "Version {{version}}",
+    logout: "Log out",
     sidebarExpand: "Expand sidebar",
     sidebarCollapse: "Collapse sidebar",
     bellAria: "Pending approval notifications",
