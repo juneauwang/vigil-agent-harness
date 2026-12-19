@@ -221,6 +221,116 @@ def test_extra_job_id_excludes_historical_job(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# 跨天会话：按消息时间切片（2026-11-08）
+# ---------------------------------------------------------------------------
+
+def _add_msg_at(con, sid, role, when, content=None, tool_calls=None, tool_call_id=None):
+    con.execute(
+        "INSERT INTO messages (session_id, role, content, tool_calls, tool_call_id, timestamp)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            sid, role, content,
+            json.dumps(tool_calls, ensure_ascii=False) if tool_calls else None,
+            tool_call_id, when.timestamp(),
+        ),
+    )
+
+
+def _call(sid, cmd):
+    return {"function": {"name": "terminal", "arguments": json.dumps({"command": cmd})}}
+
+
+def _seed_cross_day_db(tmp_path: Path) -> Path:
+    """一个 11-04 22:00 开、11-05 白天和晚上接着用的会话 + 一个 11-03 开的老会话。"""
+    db = _db_copy(tmp_path)
+    con = sqlite3.connect(db)
+    try:
+        con.execute("DELETE FROM messages")
+        con.execute("DELETE FROM sessions")
+        day1 = datetime(2026, 11, 4, 22, 0, tzinfo=TZ)
+        _add_session(con, "chat_cross", "web", started=day1)
+        _add_msg_at(con, "chat_cross", "user", day1, "给 db1 建个 app 账号")
+        _add_msg_at(con, "chat_cross", "assistant", day1 + timedelta(minutes=1),
+                    tool_calls=[_call("chat_cross", "psql -h db1 -c \"CREATE ROLE app LOGIN\"")])
+        _add_msg_at(con, "chat_cross", "tool", day1 + timedelta(minutes=2),
+                    "CREATE ROLE", tool_call_id=None)
+        # 11-05 白天（18:02 之前，属于 11-05 日报窗口）
+        _add_msg_at(con, "chat_cross", "user", datetime(2026, 11, 5, 10, 0, tzinfo=TZ),
+                    "接着把 prom 的 apply 补上")
+        _add_msg_at(con, "chat_cross", "assistant", datetime(2026, 11, 5, 10, 1, tzinfo=TZ),
+                    tool_calls=[_call("chat_cross", "kubectl apply -f prom.yaml")])
+        # 11-05 晚上（18:02 之后，属于 11-06 日报窗口）
+        _add_msg_at(con, "chat_cross", "user", datetime(2026, 11, 5, 21, 0, tzinfo=TZ),
+                    "晚上再补个告警规则")
+        _add_msg_at(con, "chat_cross", "assistant", datetime(2026, 11, 5, 21, 1, tzinfo=TZ),
+                    tool_calls=[_call("chat_cross", "kubectl apply -f alert.yaml")])
+
+        # start 在窗口外、但 11-05 窗口内有消息
+        _add_session(con, "chat_old", "web", started=datetime(2026, 11, 3, 20, 0, tzinfo=TZ))
+        _add_msg_at(con, "chat_old", "user", datetime(2026, 11, 5, 15, 0, tzinfo=TZ),
+                    "继续昨天的活")
+        _add_msg_at(con, "chat_old", "assistant", datetime(2026, 11, 5, 15, 1, tzinfo=TZ),
+                    tool_calls=[_call("chat_old", "kubectl apply -f node.yaml")])
+        con.commit()
+    finally:
+        con.close()
+    return db
+
+
+def test_cross_day_session_sliced_by_message_time(tmp_path):
+    db = _seed_cross_day_db(tmp_path)
+    w1 = (datetime(2026, 11, 4, 18, 2, tzinfo=TZ), datetime(2026, 11, 5, 18, 2, tzinfo=TZ))
+    w2 = (datetime(2026, 11, 5, 18, 2, tzinfo=TZ), datetime(2026, 11, 6, 18, 2, tzinfo=TZ))
+
+    f1 = digest.collect(db, *w1)
+    f2 = digest.collect(db, *w2)
+
+    day1 = [t for t in f1["tasks"] if t["session"] == "chat_cross"]
+    day2 = [t for t in f2["tasks"] if t["session"] == "chat_cross"]
+    assert len(day1) == 1 and len(day2) == 1            # 同一会话两个窗口各一条，不重复
+    assert day1[0]["when"] == "11-04 22:00"            # when 取窗口内首条消息
+    assert day2[0]["when"] == "11-05 21:00"
+    assert day1[0]["asks"] == ["给 db1 建个 app 账号", "接着把 prom 的 apply 补上"]
+    assert day2[0]["asks"] == ["晚上再补个告警规则"]     # 第二天不重复昨天/白天的 ask
+
+    # 对象按窗口切开，不在两天里重复出现
+    ids1 = {o["identity"] for o in day1[0]["objects"]}
+    ids2 = {o["identity"] for o in day2[0]["objects"]}
+    assert "prom.yaml" in ids1 and "prom.yaml" not in ids2
+    assert "alert.yaml" in ids2 and "alert.yaml" not in ids1
+
+
+def test_session_started_before_window_but_active_inside(tmp_path):
+    db = _seed_cross_day_db(tmp_path)
+    w1 = (datetime(2026, 11, 4, 18, 2, tzinfo=TZ), datetime(2026, 11, 5, 18, 2, tzinfo=TZ))
+    facts = digest.collect(db, *w1)
+    task = next(t for t in facts["tasks"] if t["session"] == "chat_old")
+    assert task["when"] == "11-05 15:00"
+    assert task["asks"] == ["继续昨天的活"]
+
+
+def test_zero_timestamp_falls_back_to_session_start(tmp_path):
+    db = _db_copy(tmp_path)
+    con = sqlite3.connect(db)
+    try:
+        con.execute("DELETE FROM messages")
+        con.execute("DELETE FROM sessions")
+        _add_session(con, "chat_nots", "web", started=datetime(2026, 11, 5, 9, 0, tzinfo=TZ))
+        con.execute(
+            "INSERT INTO messages (session_id, role, content, timestamp) VALUES (?,?,?,0)",
+            ("chat_nots", "user", "timestamp 为 0 的老消息"),
+        )
+        con.commit()
+    finally:
+        con.close()
+    w1 = (datetime(2026, 11, 4, 18, 2, tzinfo=TZ), datetime(2026, 11, 5, 18, 2, tzinfo=TZ))
+    facts = digest.collect(db, *w1)
+    task = next(t for t in facts["tasks"] if t["session"] == "chat_nots")
+    assert task["asks"] == ["timestamp 为 0 的老消息"]
+    assert task["when"] == "11-05 09:00"
+
+
+# ---------------------------------------------------------------------------
 # 渲染 / CLI 退出码 / 发布
 # ---------------------------------------------------------------------------
 

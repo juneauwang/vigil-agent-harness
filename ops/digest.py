@@ -931,23 +931,37 @@ def collect(
     ).strip()
     extra_excluded = {str(x).strip() for x in (extra_job_ids or []) if str(x).strip()}
 
+    # 窗口口径（2026-11-08 用户报「第二天日报没有体现昨天接着做的会话」后改）：
+    # 会话「有活动」= 窗口内至少一条消息，跨天继续的会话按天切片，不再因为
+    # started_at 落在窗口外就整条丢掉。消息 timestamp 为 0、或该列不存在
+    # （老库/最小夹具）时回落会话 started_at，老数据行为不变。
+    has_msg_ts = "timestamp" in {str(r[1]) for r in conn.execute("pragma table_info(messages)")}
+    eff_ts = ("coalesce(nullif(m.timestamp, 0), s.started_at)" if has_msg_ts
+              else "s.started_at")
     sessions = conn.execute(
-        "select id, source, parent_session_id, started_at, ended_at, end_reason, message_count,"
-        " tool_call_count, input_tokens, output_tokens from sessions"
-        " where started_at >= ? and started_at < ? order by started_at", (lo, hi)).fetchall()
+        "select s.id, s.source, s.parent_session_id, s.started_at, s.ended_at, s.end_reason,"
+        " s.message_count, s.tool_call_count, s.input_tokens, s.output_tokens,"
+        f" min({eff_ts}) as first_at"
+        " from sessions s join messages m on m.session_id = s.id"
+        f" where {eff_ts} >= ? and {eff_ts} < ?"
+        " group by s.id order by first_at", (lo, hi)).fetchall()
 
     prefixes = ([f"cron_{effective_job_id}_"] if effective_job_id else []) + [
         f"cron_{jid}_" for jid in extra_excluded
     ]
+    # 自身排除集在全库上单算：父会话（cron job 会话）窗口内没消息时不会进
+    # sessions，靠窗口结果做级联会漏掉它派生的 subagent。
+    all_rows = conn.execute(
+        "select id, source, parent_session_id from sessions").fetchall()
     own_ids = {
-        row["id"] for row in sessions
+        row["id"] for row in all_rows
         if prefixes and row["source"] == "cron" and any(str(row["id"]).startswith(p) for p in prefixes)
     }
     # 级联：当前 job 会话派生的 subagent 也算自身。
     changed = True
     while changed and own_ids:
         changed = False
-        for row in sessions:
+        for row in all_rows:
             if row["id"] in own_ids:
                 continue
             if row["parent_session_id"] in own_ids:
@@ -963,9 +977,31 @@ def collect(
             skipped += 1
             continue
 
+        changes, seen = [], set()
+        objects: List[dict] = []
+        obj_seen: Dict[tuple, dict] = {}
+        monitor_evidence = ""
+        # 只吃窗口内的消息（跨天会话按天切片，同一动作不会在两天重复出现）；
+        # timestamp 缺失回落会话 started_at。
+        sess_start = row["started_at"]
+        if has_msg_ts:
+            msg_sql = ("select id, role, content, tool_call_id, tool_calls from messages"
+                       " where session_id=?"
+                       " and coalesce(nullif(timestamp, 0), ?) >= ?"
+                       " and coalesce(nullif(timestamp, 0), ?) < ? order by id")
+            msg_params: tuple = (row["id"], sess_start, lo, sess_start, hi)
+        else:
+            msg_sql = ("select id, role, content, tool_call_id, tool_calls from messages"
+                       " where session_id=? order by id")
+            msg_params = (row["id"],)
+        msgs = conn.execute(msg_sql, msg_params).fetchall()
+
+        # ask 取窗口内的用户消息：跨天会话第二天报的是「今天让他干的活」，
+        # 不是昨天的开场白。
         asks = []
-        for m in conn.execute("select content from messages where session_id=? and role='user'"
-                              " order by id", (row["id"],)):
+        for m in msgs:
+            if str(m["role"] or "") != "user":
+                continue
             text = str(m["content"] or "")
             if not text.strip() or CRON_HDR.match(text):
                 continue
@@ -973,16 +1009,8 @@ def collect(
             if len(asks) >= 3:
                 break
 
-        changes, seen = [], set()
-        objects: List[dict] = []
-        obj_seen: Dict[tuple, dict] = {}
-        monitor_evidence = ""
         # 工具结果按 tool_call_id 索引：结果用来填「结果」列（state=up / SELECT 1 / 2xx）
         results: Dict[str, str] = {}
-        msgs = conn.execute(
-            "select id, role, content, tool_call_id, tool_calls from messages"
-            " where session_id=? order by id", (row["id"],)
-        ).fetchall()
         for m in msgs:
             if str(m["role"] or "") == "tool" and m["tool_call_id"]:
                 results[str(m["tool_call_id"])] = str(m["content"] or "")
@@ -1035,7 +1063,9 @@ def collect(
             continue
         intents = group_into_intents(objects, asks[0] if asks else "")
         tasks.append({
-            "when": datetime.fromtimestamp(row["started_at"], SHANGHAI).strftime("%m-%d %H:%M"),
+            "when": datetime.fromtimestamp(
+                row["first_at"] if row["first_at"] is not None else row["started_at"], SHANGHAI
+            ).strftime("%m-%d %H:%M"),
             "session": row["id"],
             "source": row["source"],
             "asks": asks,
@@ -1146,7 +1176,7 @@ def render_md(facts: dict, prose: Optional[Dict[str, str]] = None) -> str:
         f"# Vigil 作业{_GRANULARITY_TITLE.get(kind, '周报')} {w['label']}（{since} ~ {until}）",
         "",
     ]
-    lines.append(f"- 作业会话 {t['tasks']} 个 / 变更对象 {total_objs} 个，其中 {with_id} 个带可复核标识")
+    lines.append(f"- 作业会话 {t['tasks']} 个（窗口内有活动）/ 变更对象 {total_objs} 个，其中 {with_id} 个带可复核标识")
     types = "、".join(f"{k} {v}" for k, v in sorted((t.get("by_type") or {}).items())) or "无"
     lines.append(f"- 对象构成：{types}")
     if missing:
