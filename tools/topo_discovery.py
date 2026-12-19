@@ -92,7 +92,7 @@ def _sanitize_name(value: str) -> str:
 
 def _safe_filename(value: str) -> str:
     """文件名净化（保大小写）：主机行名/目录文件名用——v0.4 主机名可能是
-    大写 hostname（如 LAPTOP-T2JA2ERE），不能小写归一（会写偏路径）。"""
+    大写 hostname（如 NODE-EXAMPLE），不能小写归一（会写偏路径）。"""
     value = str(value or "").strip()
     value = re.sub(r"[^A-Za-z0-9_.-]", "-", value)
     return value or "unknown"
@@ -1708,7 +1708,7 @@ def discover_host(host: str, env: str, creds: Optional[Dict[str, Any]] = None,
         # 本机发现（批次十三 C4）：空 host/localhost/127.0.0.1/::1 → 本地执行，
         # endpoint 归一为 localhost；user/key 凭据本地不需要，忽略。
         # v0.4：主机行名用本机 hostname（保大小写）——与第一层手动登记的
-        # host 行（如 LAPTOP-T2JA2ERE）合并命中，不产生 localhost 重复行。
+        # host 行（如 NODE-EXAMPLE）合并命中，不产生 localhost 重复行。
         host = "localhost"
         try:
             _hostname = _socket.gethostname().strip()

@@ -1419,7 +1419,7 @@ def _rel_to_home(home: Path, path: Path) -> str:
 def _archive_target(home: Path, entity: str) -> Optional[Path]:
     """归档路径 ``<home>/topology-archive/<YYYY-MM-DD>/<entity>.yaml``（禁穿越）。
 
-    实体名可能含 ``.``/``-``/大写（``39.106.217.32``、``LAPTOP-T2JA2ERE``）：
+    实体名可能含 ``.``/``-``/大写（``203.0.113.10``、``NODE-EXAMPLE``）：
     ``_safe_filename`` 只净化非法字符、保大小写（不能小写归一——会写偏文件名），
     再做一次 containment 校验，``..``/分隔符形态的名字也出不 VIGIL_HOME。
     """
@@ -1860,7 +1860,7 @@ def _runner_for_host(topo: Dict[str, Any], host_name: str):
     )
     if host_row is None:
         return _build_local_runner()
-    # 批三十五：拓扑把本机注册为 docker-host（如 LAPTOP-T2JA2ERE，env: local）时，
+    # 批三十五：拓扑把本机注册为 docker-host（如 NODE-EXAMPLE，env: local）时，
     # 按本机名匹配走本地 runner——状态同步对"本机"应本地 docker 探测而非 SSH 回环，
     # 与 sudo_tool 本地别名→本机名的打点口径一致。
     try:
